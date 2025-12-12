@@ -16,6 +16,13 @@ char index;
 #define CMD_STATUS 4
 #define CMD_PWM_SET 5
 #define CMD_HELP 6
+#define PWM1 7
+#define PWM2 8
+#define PWM3 9
+#define PWM_OFF 10
+
+void setPWM(unsigned char dh, bit cc);
+
 
 sbit KEY = P3 ^ 2;
 sbit LED = P3 ^ 3;
@@ -71,6 +78,14 @@ unsigned char CheckCommand(char *buffer)
         return CMD_PWM_SET;
     else if (CompareString(buffer, "HELP"))
         return CMD_HELP;
+    else if (CompareString(buffer, "PWM1"))
+        return PWM1;
+    else if (CompareString(buffer, "PWM2"))
+        return PWM2;
+    else if (CompareString(buffer, "PWM3"))
+        return PWM3;
+    else if (CompareString(buffer, "PWM_OFF"))
+        return PWM_OFF;
     else
         return CMD_NONE;
 }
@@ -112,6 +127,28 @@ void ExecuteCommand(unsigned char cmd_id)
         SendString("PWM mode toggled\r\n");
         break;
 
+    case PWM1:
+        setPWM(0x10, 1);
+        SendString("PWM1\r\n");
+        
+        break;
+
+    case PWM2:
+        setPWM(0x40, 1);
+        SendString("PWM2\r\n");
+       
+        break;
+        
+    case PWM3:
+        setPWM(0x60, 1);
+        SendString("PWM3\r\n");
+        
+        break;
+    
+    case PWM_OFF:
+        SendString("PWM OFF\r\n");
+        setPWM(0x00, 0);
+        break;
     case CMD_HELP:
         SendString("Available commands:\r\n");
         SendString("ON - Turn LED on\r\n");
@@ -245,7 +282,7 @@ void main()
                 setPWM(0x60, 1);
                 break;
             case 3:
-                setPWM(0x40, 0);
+                setPWM(0x77, 0);
                 break;
 
             default:
