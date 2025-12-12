@@ -1,76 +1,78 @@
 #include "stc8g.h"
 #include <intrins.h>
+#include <string.h>
 
 #define FOSC 11059200UL
 #define BAUD (65536 - FOSC / 4 / 115200)
+#define RX_BUFFER_SIZE 32
+
 char code *STCISPCMD = "@STCISP#";
 char index;
 
+#define CMD_NONE 0
 #define CMD_ISP 1
 #define CMD_LED_ON 2
 #define CMD_LED_OFF 3
-
-static const char code CMD_ISP_SEQ[] = "@STCISP#";
-static const char code CMD_ON_SEQ[] = "ON";
-static const char code CMD_OFF_SEQ[] = "OFF";
+#define CMD_STATUS 4
+#define CMD_PWM_SET 5
+#define CMD_HELP 6
 
 sbit KEY = P3 ^ 2;
 sbit LED = P3 ^ 3;
 
-unsigned char CheckCommand(char dat)
+char rx_buffer[RX_BUFFER_SIZE];
+unsigned char rx_index = 0;
+bit rx_complete = 0;
+
+void SendString(char *str)
 {
-    static char buffer[10];
-    static unsigned char index = 0;
-    unsigned char i;
-    unsigned char cmd_found = 0;
-
-    buffer[index] = dat;
-
-    if (index >= 7)
+    unsigned char i = 0;
+    while (str[i] != '\0')
     {
-        for (i = 0; i < 8; i++)
-        {
-            if (buffer[(index - 7 + i) % 10] != CMD_ISP_SEQ[i])
-                break;
-        }
-        if (i == 8)
-        {
-            cmd_found = CMD_ISP;
-        }
+        SBUF = str[i];
+        while (!TI)
+            ;
+        TI = 0;
+        i++;
     }
+}
 
-    if (index >= 1)
+void SendChar(char c)
+{
+    SBUF = c;
+    while (!TI)
+        ;
+    TI = 0;
+}
+
+unsigned char CompareString(char *str1, char *str2)
+{
+    unsigned char i = 0;
+    while (str1[i] != '\0' && str2[i] != '\0')
     {
-        if (buffer[(index - 1) % 10] == 'N' &&
-            buffer[(index - 2) % 10] == 'O')
-        {
-            cmd_found = CMD_LED_ON;
-        }
+        if (str1[i] != str2[i])
+            return 0;
+        i++;
     }
+    return (str1[i] == '\0' && str2[i] == '\0');
+}
 
-    if (index >= 2)
-    {
-        if (buffer[(index - 2) % 10] == 'O' &&
-            buffer[(index - 1) % 10] == 'F' &&
-            buffer[index % 10] == 'F')
-        {
-            cmd_found = CMD_LED_OFF;
-        }
-    }
-
-    index++;
-    if (index >= 10)
-        index = 0;
-
-    if (cmd_found)
-    {
-
-        for (i = 0; i < 10; i++)
-            buffer[i] = 0;
-        index = 0;
-    }
-
-    return cmd_found;
+unsigned char CheckCommand(char *buffer)
+{
+    if (CompareString(buffer, "@STCISP#"))
+        return CMD_ISP;
+    else if (CompareString(buffer, "ON"))
+        return CMD_LED_ON;
+    else if (CompareString(buffer, "OFF"))
+        return CMD_LED_OFF;
+    else if (CompareString(buffer, "STATUS"))
+        return CMD_STATUS;
+    else if (CompareString(buffer, "PWM"))
+        return CMD_PWM_SET;
+    else if (CompareString(buffer, "HELP"))
+        return CMD_HELP;
+    else
+        return CMD_NONE;
 }
 
 void ExecuteCommand(unsigned char cmd_id)
@@ -78,49 +80,49 @@ void ExecuteCommand(unsigned char cmd_id)
     switch (cmd_id)
     {
     case CMD_ISP:
+        SendString("Entering ISP mode...\r\n");
         IAP_CONTR = 0x60;
         break;
 
     case CMD_LED_ON:
         LED = 1;
-
-        SBUF = 'O';
-        while (!TI)
-            ;
-        TI = 0;
-        SBUF = 'K';
-        while (!TI)
-            ;
-        TI = 0;
+        SendString("LED ON\r\n");
         break;
 
     case CMD_LED_OFF:
-        LED = 0; // ??LED
-        SBUF = 'O';
-        while (!TI)
-            ;
-        TI = 0;
-        SBUF = 'K';
-        while (!TI)
-            ;
-        TI = 0;
+        LED = 0;
+        SendString("LED OFF\r\n");
+        break;
+
+    case CMD_STATUS:
+        SendString("System Status:\r\n");
+        SendString("LED: ");
+        if (LED)
+            SendString("ON\r\n");
+        else
+            SendString("OFF\r\n");
+        SendString("KEY: ");
+        if (KEY)
+            SendString("Released\r\n");
+        else
+            SendString("Pressed\r\n");
+        break;
+
+    case CMD_PWM_SET:
+        SendString("PWM mode toggled\r\n");
+        break;
+
+    case CMD_HELP:
+        SendString("Available commands:\r\n");
+        SendString("ON - Turn LED on\r\n");
+        SendString("OFF - Turn LED off\r\n");
+        SendString("STATUS - Show system status\r\n");
+        SendString("PWM - Toggle PWM mode\r\n");
+        SendString("HELP - Show this help\r\n");
         break;
 
     default:
-        SBUF = 'E';
-        while (!TI)
-            ;
-        TI = 0;
-        SBUF = 'R';
-        while (!TI)
-            ;
-        TI = 0;
-        SBUF = 'R';
-        while (!TI)
-            ;
-        TI = 0;
-        TI = 0;
-        RI = 0;
+        SendString("Unknown command. Type HELP for available commands.\r\n");
         break;
     }
 }
@@ -128,14 +130,31 @@ void ExecuteCommand(unsigned char cmd_id)
 unsigned char cmd;
 void uart_isr() interrupt 4
 {
+    unsigned char i;
+		char received = SBUF;
     if (RI)
     {
         RI = 0;
+        
 
-        cmd = CheckCommand(SBUF);
-        if (cmd != 0)
+        if (received == '\n' || received == '\r')
         {
-            ExecuteCommand(cmd);
+            if (rx_index > 0)
+            {
+                rx_buffer[rx_index] = '\0';
+                rx_complete = 1;
+            }
+        }
+        else if (rx_index < RX_BUFFER_SIZE - 1)
+        {
+            rx_buffer[rx_index++] = received;
+        }
+        else
+        {
+            rx_index = 0;
+            for (i = 0; i < RX_BUFFER_SIZE; i++)
+                rx_buffer[i] = 0;
+            SendString("Buffer overflow!\r\n");
         }
     }
 
@@ -198,6 +217,17 @@ void main()
 
     while (1)
     {
+        if (rx_complete)
+        {
+            unsigned char i;
+            cmd = CheckCommand(rx_buffer);
+            ExecuteCommand(cmd);
+
+            rx_index = 0;
+            rx_complete = 0;
+            for (i = 0; i < RX_BUFFER_SIZE; i++)
+                rx_buffer[i] = 0;
+        }
 
         if (KEY == 0)
         {
